@@ -6,6 +6,9 @@ using Ged.Api.Services;
 if (args.FirstOrDefault() == "--check-layer")
     return await LayerChecks.RunAsync();
 
+if (args is ["--export-fields", var capturePath, var outputPath])
+    return await DoclingComparison.ExportFieldsAsync(capturePath, outputPath);
+
 if (args.FirstOrDefault() == "--compare-docling")
     return await DoclingComparison.RunAsync(args.Skip(1).ToArray());
 
