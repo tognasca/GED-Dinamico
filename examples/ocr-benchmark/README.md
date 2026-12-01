@@ -123,3 +123,34 @@ Azure indicado. Mantenha a chave no ambiente do servidor.
 Para avaliar a recuperação, use consultas com o ID relevante previamente
 definido e conte quantas vezes ele aparece entre os cinco primeiros
 resultados de `GET /api/documents?q=...&page=1&pageSize=5`. O alvo é 90%.
+
+## Piloto local de segunda leitura de apólices
+
+O piloto compara a extração .NET usada pelo GED sobre a captura estruturada
+do Docling com uma segunda leitura de campos vazios, inclusive os que
+ficaram vazios por ambiguidade. Ele roda fora da aplicação. Use somente um
+modelo visual instalado localmente no Ollama em `127.0.0.1:11434`.
+O piloto não precisa de chave do OpenAI. A preferência para futuras
+integrações de IA generativa do produto continua sendo OpenAI.
+
+Na pasta do benchmark, com o ambiente Docling descrito acima ativo:
+
+```sh
+python generate_second_read.py fixtures-second-read
+python capture_docling.py fixtures-second-read capture-docling-second-read.json
+dotnet run --project Benchmark.csproj -- --export-fields capture-docling-second-read.json capture-baseline-fields.json
+python second_read.py fixtures-second-read capture-baseline-fields.json capture-second-read-report.json --model SEU_MODELO_VISUAL_LOCAL
+```
+
+O corpus separado contém 20 PDFs sintéticos sem camada de texto, com
+cabeçalhos agrupados, variações de digitalização e quatro casos sem placa.
+A captura é vinculada ao hash de cada PDF. O relatório registra versão da
+referência, modelo, tempo e página das sugestões. Valores conflitantes
+entre páginas ficam sem sugestão. Campos já preenchidos pela referência
+são preservados. O gabarito serve somente para pontuar.
+
+A aprovação exige pelo menos 57/60 acertos, recuperação de dois campos ou
+mais, zero regressões, zero números de apólice incorretos e zero
+preenchimentos de campos ausentes. O código de saída é 0 quando aprovado,
+1 quando as metas ficam abaixo do esperado e 2 quando a execução falha.
+Mantenha relatórios de documentos reais em pasta privada.

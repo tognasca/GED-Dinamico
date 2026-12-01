@@ -5,3 +5,5 @@
 /.venv*/
 /capture-*.json
 /__pycache__/
+
+/fixtures-second-read/

@@ -55,6 +55,25 @@ internal static class DoclingComparison
         }
     }
 
+    public static async Task<int> ExportFieldsAsync(string capturePath, string outputPath)
+    {
+        var capture = await Read<Capture>(capturePath);
+        var normalizer = new EvidenceExtraction(new DocumentExtraction());
+        var documents = capture.Documents.ToDictionary(item => item.Key, item =>
+        {
+            var doc = new GedDocument();
+            var sample = item.Value;
+            if (sample.Structure.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException($"Captura sem estrutura: {item.Key}");
+            normalizer.Store(doc, new OcrResult(sample.Text, "docling",
+                TesseractOcrProvider.ReadDoclingEvidence(sample.Structure)));
+            return new { sample.Sha256, Fields = normalizer.Extract(doc, Fields) };
+        });
+        await using var output = new FileStream(outputPath, FileMode.CreateNew);
+        await JsonSerializer.SerializeAsync(output, new { capture.Version, Documents = documents }, JsonOptions.Default);
+        return 0;
+    }
+
     private static async Task<T> Read<T>(string path) =>
         JsonSerializer.Deserialize<T>(await File.ReadAllTextAsync(path), new JsonSerializerOptions(JsonSerializerDefaults.Web))
         ?? throw new InvalidDataException($"JSON inválido: {path}");
