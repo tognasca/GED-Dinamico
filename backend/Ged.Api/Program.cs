@@ -2,10 +2,23 @@ using Ged.Api.Data;
 using Ged.Api.Domain;
 using Ged.Api.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.DataProtection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
+if (args is ["--hash-password"])
+{
+    var password = Console.ReadLine() ?? "";
+    Console.WriteLine(GedAuthentication.HashPassword(password));
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("/run/ged/accounts.json", optional: true, reloadOnChange: false);
+var auth = new GedAuthentication(builder.Configuration, builder.Environment.IsDevelopment());
+GedAuthentication.AddServices(builder, auth);
+if (builder.Configuration["Auth:KeyDirectory"] is { Length: > 0 } keyDirectory)
+    builder.Services.AddDataProtection().SetApplicationName("GED Dinâmico").PersistKeysToFileSystem(new DirectoryInfo(keyDirectory));
 builder.Services.AddDbContext<GedDbContext>(x => x.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
 builder.Services.AddSingleton<IStorageProvider, LocalStorageProvider>();
 builder.Services.AddHttpClient("Docling", client => client.Timeout = TimeSpan.FromSeconds(90));
@@ -15,7 +28,7 @@ builder.Services.AddSingleton<TesseractOcrProvider>();
 builder.Services.AddSingleton<IOcrProvider>(services => services.GetRequiredService<TesseractOcrProvider>());
 builder.Services.AddSingleton<DocumentExtraction>();
 builder.Services.AddSingleton<EvidenceExtraction>();
-if (builder.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("FolderImport:Enabled"))
+if (auth.DemoEnabled && builder.Configuration.GetValue<bool>("FolderImport:Enabled"))
     builder.Services.AddHostedService<FolderImportWorker>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -33,27 +46,57 @@ builder.Services.AddCors(options =>
 });
 var app = builder.Build();
 
-app.UseCors("GedFrontend");
+if (app.Environment.IsDevelopment())
+{
+    if (auth.DemoEnabled) app.UseCors("GedFrontend");
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 
-app.UseSwagger();
-app.UseSwaggerUI();
-
-// DEVELOPMENT ONLY: tenant identification via X-Tenant-Id is NOT authentication.
-// Do not expose to the Internet until proper JWT auth + tenant claims are implemented.
+app.UseAuthentication();
+app.UseRateLimiter();
 app.Use(async (ctx, next) =>
 {
-    if (ctx.Request.Path.StartsWithSegments("/api") && !ctx.Request.Path.Equals("/api/health", StringComparison.OrdinalIgnoreCase))
+    if (!ctx.Request.Path.StartsWithSegments("/api"))
     {
-        if (!Guid.TryParse(ctx.Request.Headers["X-Tenant-Id"], out var tenantId) || tenantId == Guid.Empty)
-        {
-            ctx.Response.StatusCode = 400;
-            await ctx.Response.WriteAsJsonAsync(new { error = "Provide a development X-Tenant-Id UUID header" });
-            return;
-        }
-        ctx.Items["TenantId"] = tenantId;
+        await next();
+        return;
     }
+
+    ctx.Response.Headers.CacheControl = "no-store";
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    var path = ctx.Request.Path.Value?.TrimEnd('/');
+    var sessionEndpoint = string.Equals(path, "/api/auth/session", StringComparison.OrdinalIgnoreCase);
+    var authWrite = string.Equals(path, "/api/auth/login", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(path, "/api/auth/logout", StringComparison.OrdinalIgnoreCase);
+    if ((!auth.DemoEnabled || authWrite) && !HttpMethods.IsGet(ctx.Request.Method) &&
+        !HttpMethods.IsHead(ctx.Request.Method) && ctx.Request.Headers["X-Ged-Request"] != "1")
+    {
+        ctx.Response.StatusCode = 403;
+        return;
+    }
+
+    if (sessionEndpoint || authWrite || string.Equals(path, "/api/health", StringComparison.OrdinalIgnoreCase))
+    {
+        await next();
+        return;
+    }
+
+    var tenantId = auth.Resolve(ctx.User);
+    if (tenantId is null && auth.DemoEnabled &&
+        Guid.TryParse(ctx.Request.Headers["X-Tenant-Id"], out var demoTenant) && demoTenant != Guid.Empty)
+        tenantId = demoTenant;
+    if (tenantId is null)
+    {
+        ctx.Response.StatusCode = 401;
+        await ctx.Response.WriteAsJsonAsync(new { error = "Entre para acessar o GED." });
+        return;
+    }
+
+    ctx.Items["TenantId"] = tenantId.Value;
     await next();
 });
+GedAuthentication.MapEndpoints(app, auth);
 
 var api = app.MapGroup("/api");
 static Guid Tenant(HttpContext ctx) => (Guid)ctx.Items["TenantId"]!;
@@ -161,7 +204,7 @@ api.MapPost("/documents/upload", async (HttpContext ctx, GedDbContext db, IStora
     await Recognize(doc, db, storage, ocr, extractor, evidence, app.Logger, ct);
     await db.SaveChangesAsync(ct);
     return Results.Created($"/api/documents/{doc.Id}", ViewDocument(doc));
-}).DisableAntiforgery(); // Local MVP only; use token-based antiforgery with production authentication.
+}).DisableAntiforgery(); // Same-origin write header is enforced by the API middleware.
 
 api.MapPost("/documents/{id:guid}/retry", async (Guid id, HttpContext ctx, GedDbContext db,
     IStorageProvider storage, IOcrProvider ocr, DocumentExtraction extractor, EvidenceExtraction evidence, CancellationToken ct) =>

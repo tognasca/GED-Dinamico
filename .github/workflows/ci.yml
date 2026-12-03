@@ -33,6 +33,10 @@ jobs:
         env:
           GED_TEST_DATABASE: Host=127.0.0.1;Database=ged_test;Username=ged;Password=ged-test
 
+      - run: python3 tools/check-production-auth.py backend/Ged.Api/bin/Release/net10.0/Ged.Api.dll
+        env:
+          GED_AUTH_TEST_DATABASE: Host=127.0.0.1;Database=ged_test;Username=ged;Password=ged-test
+
   frontend:
     runs-on: ubuntu-latest
     steps:

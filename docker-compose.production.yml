@@ -1,0 +1,45 @@
+services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ged
+      POSTGRES_USER: ged
+      POSTGRES_PASSWORD: ${GED_DB_PASSWORD:?Configure GED_DB_PASSWORD}
+    volumes:
+      - ged-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ged -d ged"]
+      interval: 5s
+      retries: 12
+
+  api:
+    build: ./backend/Ged.Api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__Default: Host=database;Port=5432;Database=ged;Username=ged;Password=${GED_DB_PASSWORD:?Configure GED_DB_PASSWORD}
+      Storage__Root: /app/data/files
+      Auth__KeyDirectory: /app/data/keys
+    volumes:
+      - ged-files:/app/data/files
+      - ged-session-keys:/app/data/keys
+      - type: bind
+        source: ${GED_ACCOUNTS_FILE:?Configure GED_ACCOUNTS_FILE}
+        target: /run/ged/accounts.json
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      database:
+        condition: service_healthy
+
+  web:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:${GED_WEB_PORT:-8087}:80"
+    depends_on:
+      - api
+
+volumes:
+  ged-postgres:
+  ged-files:
+  ged-session-keys:

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { API_URL, DEMO_TENANT, type GedDocument } from './api';
+import { API_URL, documentHeaders, type GedDocument } from './api';
 
 export function useDocumentFile(document?: GedDocument) {
   const [file, setFile] = useState<{ id: string; url?: string; error?: string }>();
@@ -9,7 +9,7 @@ export function useDocumentFile(document?: GedDocument) {
     const controller = new AbortController();
     let url: string | undefined;
     void fetch(`${API_URL}/api/documents/${document.id}/file`, {
-      headers: { 'X-Tenant-Id': DEMO_TENANT }, signal: controller.signal,
+      headers: documentHeaders(), signal: controller.signal,
     }).then(response => {
       if (!response.ok) throw new Error();
       return response.blob();

@@ -18,6 +18,7 @@
     build: ./backend/Ged.Api
     environment:
       ASPNETCORE_ENVIRONMENT: Development
+      Auth__DemoEnabled: "true"
       ConnectionStrings__Default: Host=database;Port=5432;Database=ged;Username=ged;Password=${GED_DB_PASSWORD:-local-development-only}
       Storage__Root: /app/data/files
       Frontend__Origin: http://localhost:8087
