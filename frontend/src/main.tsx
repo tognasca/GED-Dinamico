@@ -2,7 +2,7 @@ import { lazy, Suspense } from 'react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, Boxes, CheckCircle2, ChevronRight, CloudUpload, FileSearch, FileText, FolderOpen, Layers, LoaderCircle, Plus, ScanLine, Settings2, Sparkles, XCircle } from 'lucide-react';
-import { api, API_URL, DEMO_TENANT, type Batch, type DocumentType, type Field, type FieldResult, type GedDocument, type Suggestion } from './api';
+import { api, API_URL, documentHeaders, setDemoSession, type Batch, type DocumentType, type Field, type FieldResult, type GedDocument, type Suggestion } from './api';
 import './style.css';
 import LayoutRuleEditor from './LayoutRuleEditor';
 
@@ -68,7 +68,7 @@ function reviewIssue(field: Field, value: string, source?: string) {
   return '';
 }
 
-function App() {
+function App({ username, onLogout }: { username?: string; onLogout: () => Promise<void> }) {
   const [view, setView] = useState<View>('capture');
   const [types, setTypes] = useState<DocumentType[]>([]);
   const [documents, setDocuments] = useState<GedDocument[]>([]);
@@ -112,7 +112,7 @@ function App() {
     const controller = new AbortController();
     let url: string | undefined;
     void fetch(`${API_URL}/api/documents/${selected.id}/file`, {
-      headers: { 'X-Tenant-Id': DEMO_TENANT }, signal: controller.signal,
+      headers: documentHeaders(), signal: controller.signal,
     }).then(response => {
       if (!response.ok) throw new Error('Não foi possível abrir o arquivo.');
       return response.blob();
@@ -259,6 +259,7 @@ function App() {
         {menu.map(item => <button key={item.id} aria-current={view === item.id ? 'page' : undefined}
           onClick={() => { if (item.id === 'capture' || (item.id === 'review' && view !== 'review')) { setSelected(null); setCorrections({}); } setView(item.id); }}>{item.label}</button>)}
       </nav>
+      {username && <button type="button" onClick={() => void onLogout().catch(() => setError('Não foi possível encerrar a sessão.'))}>Sair</button>}
     </header>
     <main className="main">
       {error && <div className="alert error"><XCircle size={16}/>{error}<button onClick={() => setError('')}>×</button></div>}
@@ -384,7 +385,7 @@ function App() {
             </>}
             </details>
             <details className="entry-options"><summary>Ver arquivo e texto reconhecido</summary>
-            <div className="preview"><FileText size={27}/><div><strong>{selected.fileName}</strong><span>{selected.ocrStatus} · {(selected.fileSize/1024).toFixed(1)} KB</span></div><a href={`${API_URL}/api/documents/${selected.id}/file`} onClick={e=>{e.preventDefault();void fetch(`${API_URL}/api/documents/${selected.id}/file`, {headers:{'X-Tenant-Id':DEMO_TENANT}}).then(r=>{if(!r.ok)throw new Error('Falha ao abrir arquivo');return r.blob()}).then(b=>{const url=URL.createObjectURL(b);window.open(url,'_blank','noopener,noreferrer');setTimeout(()=>URL.revokeObjectURL(url),60000)}).catch(err=>setError(String(err)))}}>Abrir</a></div>
+            <div className="preview"><FileText size={27}/><div><strong>{selected.fileName}</strong><span>{selected.ocrStatus} · {(selected.fileSize/1024).toFixed(1)} KB</span></div><a href={`${API_URL}/api/documents/${selected.id}/file`} onClick={e=>{e.preventDefault();void fetch(`${API_URL}/api/documents/${selected.id}/file`, {headers:documentHeaders()}).then(r=>{if(!r.ok)throw new Error('Falha ao abrir arquivo');return r.blob()}).then(b=>{const url=URL.createObjectURL(b);window.open(url,'_blank','noopener,noreferrer');setTimeout(()=>URL.revokeObjectURL(url),60000)}).catch(err=>setError(String(err)))}}>Abrir</a></div>
             <label className="field-label">Texto reconhecido</label><pre className="ocr-text">{selected.ocrText || 'Nenhum texto reconhecido.'}</pre>
             </details>
             <button className="secondary" onClick={()=>{setSelected(null);setCorrections({});setNotice('');setError('');}}>Importar outro arquivo</button>
@@ -457,8 +458,62 @@ function App() {
       {view === 'models' && <section className="panel"><div className="panel-title"><div><h2>Catálogo de modelos</h2><p>Estruturas criadas sem código</p></div><Layers size={22}/></div><div className="items">{types.length===0&&<p className="muted">Nenhum modelo criado. Vá à Central de digitalização para ensinar o primeiro.</p>}{types.map(t=><div className="item" key={t.id}><Layers size={20}/><span><strong>{t.name}</strong><small>{t.fields.map(f=>f.label).join(' · ')}</small></span><span className="chip">v{t.version}</span></div>)}</div></section>}
       {view === 'batches' && <section className="panel"><div className="panel-title"><div><h2>Lotes de digitalização</h2><p>Organize o processamento em grupos</p></div><FolderOpen size={21}/></div><div className="inline"><input placeholder="Nome do novo lote" value={batchName} onChange={e=>setBatchName(e.target.value)}/><button className="primary" disabled={!batchName.trim()||busy} onClick={()=>void perform(async()=>{await api('/batches',{method:'POST',body:JSON.stringify({name:batchName})});setBatchName('')})}><Plus size={16}/> Criar lote</button></div><div className="items">{batches.map(b=><div className="item" key={b.id}><FolderOpen size={20}/><span><strong>{b.name}</strong><small>{documents.filter(d=>d.batchId===b.id).length} documento(s)</small></span><span className="chip">{b.status}</span>{b.status==='Open'&&<button className="secondary" disabled={busy} onClick={()=>void perform(async()=>{await api(`/batches/${b.id}/close`,{method:'POST'});setNotice('Lote finalizado')})}>Finalizar</button>}</div>)}</div></section>}
       {view === 'physical' && <div className="workspace"><section className="panel"><div className="panel-title"><div><h2>Localizações dinâmicas</h2><p>Depósito → Fileira → Estante → Prateleira</p></div><Archive size={21}/></div><label className="control"><span>Nome</span><input value={locationName} onChange={e=>setLocationName(e.target.value)} placeholder="Ex.: Corredor 03"/></label><label className="control"><span>Tipo</span><input value={locationKind} onChange={e=>setLocationKind(e.target.value)}/></label><label className="control"><span>Dentro de</span><select value={locationParent} onChange={e=>setLocationParent(e.target.value)}><option value="">Raiz</option>{locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><button className="primary full" disabled={!locationName.trim()||busy} onClick={()=>void perform(async()=>{await api('/locations',{method:'POST',body:JSON.stringify({name:locationName,kind:locationKind,parentId:locationParent||null})});setLocationName('')})}>Adicionar localização</button><div className="items">{locations.map(l=><div className="item" key={l.id}><Archive size={17}/><span><strong>{l.name}</strong><small>{l.kind} · {locations.find(p=>p.id===l.parentId)?.name||'Raiz'}</small></span></div>)}</div></section><section className="panel"><div className="panel-title"><div><h2>Caixas e rastreabilidade</h2><p>Vincule caixas a locais e documentos</p></div><Boxes size={21}/></div><label className="control"><span>Código da caixa</span><input value={boxCode} onChange={e=>setBoxCode(e.target.value)} placeholder="CX-00125"/></label><label className="control"><span>Localização</span><select value={boxLocation} onChange={e=>setBoxLocation(e.target.value)}><option value="">Selecione...</option>{locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><button className="primary full" disabled={!boxCode||!boxLocation||busy} onClick={()=>void perform(async()=>{await api('/boxes',{method:'POST',body:JSON.stringify({code:boxCode,locationId:boxLocation})});setBoxCode('')})}>Cadastrar caixa</button><div className="items">{boxes.map(b=><button className="item" key={b.id} onClick={()=>void perform(async()=>{const result=await api<{route:{name:string}[];code:string}>(`/boxes/${b.id}/route`);setRoute(result.route.map(r=>r.name).join(' → ')+' → '+result.code)})}><Boxes size={17}/><span><strong>{b.code}</strong><small>Ver rota física</small></span><ChevronRight size={15}/></button>)}</div>{route&&<div className="route">{route}</div>}{selected&&<><div className="divider"/><label className="control"><span>Vincular caixa a {selected.fileName}</span><select value={assignBoxId} onChange={e=>setAssignBoxId(e.target.value)}><option value="">Selecione...</option>{boxes.map(b=><option key={b.id} value={b.id}>{b.code}</option>)}</select></label><button className="secondary full" disabled={!assignBoxId||busy} onClick={()=>void perform(async()=>{const d=await api<GedDocument>(`/documents/${selected.id}/box`,{method:'POST',body:JSON.stringify({boxId:assignBoxId})});setSelected(d);setNotice('Caixa vinculada')})}>Associar documento</button></>}</section></div>}
-      <footer>GED Dinâmico · MVP de desenvolvimento · Não expor na Internet sem autenticação e isolamento de tenant</footer>
+
     </main>
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+type Session = { demo: boolean; username?: string | null };
+
+function SessionGate() {
+  const [session, setSession] = useState<Session>();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    function expire() { setSession({ demo: false }); }
+    window.addEventListener('ged:session-expired', expire);
+    void api<Session>('/auth/session').then(result => {
+      if (active) {
+        setDemoSession(result.demo === true);
+        setSession(result);
+      }
+    }).catch(() => { if (active) setError('Não foi possível consultar a sessão. Recarregue a página.'); });
+    return () => { active = false; window.removeEventListener('ged:session-expired', expire); };
+  }, []);
+
+  if (session?.demo || session?.username)
+    return <App username={session.username ?? undefined} onLogout={async () => {
+      await api('/auth/logout', { method: 'POST' });
+      setSession({ demo: false });
+    }}/>;
+
+  async function login() {
+    setBusy(true);
+    setError('');
+    try {
+      setSession(await api<Session>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }));
+      setDemoSession(false);
+      setPassword('');
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'Não foi possível entrar.');
+    } finally { setBusy(false); }
+  }
+
+  return <main className="login-page"><section className="panel login-panel">
+    <h1>GED Dinâmico</h1>
+    {error && <p role="alert" className="alert error">{error}</p>}
+    {!session && !error && <p role="status">Verificando sessão…</p>}
+    {session && <form onSubmit={event => { event.preventDefault(); void login(); }}>
+      <label className="control"><span>Usuário</span><input autoComplete="username" value={username}
+        maxLength={128} onChange={event => setUsername(event.target.value)} required/></label>
+      <label className="control"><span>Senha</span><input type="password" autoComplete="current-password" value={password}
+        maxLength={256} onChange={event => setPassword(event.target.value)} required/></label>
+      <button className="primary full" disabled={busy} type="submit">{busy ? 'Entrando…' : 'Entrar'}</button>
+    </form>}
+  </section></main>;
+}
+
+createRoot(document.getElementById('root')!).render(<React.StrictMode><SessionGate/></React.StrictMode>);

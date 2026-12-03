@@ -2,7 +2,8 @@
 
 MVP de engenharia para **GED com OCR real**, modelos de campos configuráveis, revisão humana, lotes e estrutura de localização física. Stack: **ASP.NET Core 10 / C#**, **React 19 + TypeScript**, **PostgreSQL 16**, **Tesseract OCR**, **Poppler** e **storage local substituível**.
 
-> **Estado do projeto:** base funcional de desenvolvimento, não produto pronto para produção. Não há autenticação real, autorização, fila assíncrona, migrações versionadas, versionamento de modelos ou migração real de storage. Essas funções estão documentadas no roadmap. **Não exponha este serviço na Internet** nem use dados pessoais reais antes de implementar controles de segurança.
+O ambiente de desenvolvimento oferece demonstração explícita. Para piloto
+com acesso restrito, veja [Instalação protegida](docs/PRODUCAO.md).
 
 ## Rodar no Windows com Docker Desktop
 
@@ -56,7 +57,7 @@ O `git clone` acima pressupõe que o repositório novo tenha sido criado e os ar
 | GET | `/api/boxes/{id}/route` | Trajeto físico completo |
 | POST | `/api/documents/{id}/box` | Associar documento a caixa |
 
-**Tenant de demonstração:** a UI envia `X-Tenant-Id: 11111111-1111-4111-8111-111111111111`. **Este cabeçalho NÃO é segurança e pode ser falsificado.** Substituir por JWT/OIDC com tenant resolvido exclusivamente de claims verificadas é bloqueante para produção.
+**Tenant de demonstração:** no modo de desenvolvimento habilitado, a UI envia `X-Tenant-Id: 11111111-1111-4111-8111-111111111111`. **Este cabeçalho NÃO é segurança e pode ser falsificado.** Substituir por JWT/OIDC com tenant resolvido exclusivamente de claims verificadas é bloqueante para produção.
 
 ## Decisões de arquitetura
 

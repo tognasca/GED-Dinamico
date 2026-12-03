@@ -12,6 +12,16 @@ export const API_URL = '';
 // Tenant de demonstração (somente desenvolvimento).
 export const DEMO_TENANT = '11111111-1111-4111-8111-111111111111';
 
+let demoSession = false;
+
+export function setDemoSession(enabled: boolean) {
+  demoSession = enabled;
+}
+
+export function documentHeaders(): HeadersInit {
+  return demoSession ? { 'X-Tenant-Id': DEMO_TENANT } : {};
+}
+
 // ==========================================================
 // TIPOS
 // ==========================================================
@@ -94,7 +104,8 @@ export async function api<T>(
 
   const headers = new Headers(options.headers);
 
-  headers.set('X-Tenant-Id', DEMO_TENANT);
+  headers.set('X-Ged-Request', '1');
+  if (demoSession) headers.set('X-Tenant-Id', DEMO_TENANT);
 
   if (!isFormData && options.body != null && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -110,6 +121,8 @@ export async function api<T>(
   // ========================================================
 
   if (!response.ok) {
+    if (response.status === 401 && !normalizedPath.startsWith('/auth/'))
+      window.dispatchEvent(new Event('ged:session-expired'));
     let error = `Erro HTTP ${response.status}`;
 
     try {

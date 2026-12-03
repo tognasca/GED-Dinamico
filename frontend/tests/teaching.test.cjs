@@ -188,6 +188,7 @@ test('daily review hides teaching controls and preserves corrections when teachi
   global.fetch = async (url, options = {}) => {
     if (String(url).endsWith('/file')) return new Response('pdf');
     let data = [];
+    if (String(url).endsWith('/auth/session')) data = { demo: true };
     if (String(url).endsWith('/types')) data = [type];
     if (String(url).endsWith('/documents')) data = [doc];
     if (String(url).includes('/documents?')) data = { items: [doc], hasMore: false };
