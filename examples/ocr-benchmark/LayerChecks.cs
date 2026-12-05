@@ -97,6 +97,13 @@ internal static class LayerChecks
         Console.WriteLine($"Busca sintética top-5: {topFive}/{documents.Length}.");
         Require(topFive * 100 >= documents.Length * 90, "Top-5 abaixo de 90%");
 
+        var fieldOnly = await DocumentSearch.FilterConfirmed(db, tenant, type, "numero_apolice", "600123")
+            .AsNoTracking().CountAsync();
+        Require(fieldOnly == documents.Length, "Busca parcial por campo confirmado");
+        var wildcard = await DocumentSearch.FilterConfirmed(db, tenant, type, "numero_apolice", "%")
+            .AsNoTracking().AnyAsync();
+        Require(!wildcard, "Percentual literal");
+
         var filtered = await DocumentSearch.FindAsync(db, tenant, batch, type, "numero_apolice", "202600",
             "ambulância", 0, 5, CancellationToken.None);
         Require(filtered.FirstOrDefault()?.Id == documents[0].Id, "Ordenação e filtros combinados");

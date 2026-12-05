@@ -158,12 +158,7 @@ api.MapGet("/documents", async (HttpContext ctx, GedDbContext db, Guid? batchId,
             .AnyAsync(t => t.Id == typeId.Value && t.TenantId == tenant, ctx.RequestAborted))
             return Results.BadRequest(new { error = "Selecione um tipo de documento válido." });
 
-        docs = db.Documents.FromSql($"""
-            SELECT * FROM "Documents"
-            WHERE "TenantId" = {tenant} AND "DocumentTypeId" = {typeId.Value}
-              AND "Status" = 'Indexed'
-              AND strpos(lower("ValuesJson" -> CAST({field} AS text) ->> 'value'), lower({value})) > 0
-            """);
+        docs = DocumentSearch.FilterConfirmed(db, tenant, typeId.Value, field!, value!);
     }
 
     docs = docs.AsNoTracking().Where(x => x.TenantId == tenant);

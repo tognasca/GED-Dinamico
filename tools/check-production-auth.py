@@ -11,6 +11,7 @@ from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
+from urllib.parse import urlencode
 
 
 def main():
@@ -94,6 +95,9 @@ def main():
                 headers, _ = call("/api/auth/logout", 204, body=b"", cookie=cookie_a, headers=write)
                 assert "expires=" in headers["Set-Cookie"].lower()
                 print("Produção: login, cookies, saída, CSRF e isolamento dos documentos aprovados.")
+                if len(sys.argv) > 2:
+                    check_confirmed_pdfs(Path(sys.argv[2]), call, login("empresa-a"), cookie_b)
+
             except Exception:
                 logs.seek(0)
                 print(logs.read(), file=sys.stderr)
@@ -102,6 +106,49 @@ def main():
                 server.terminate()
                 server.wait(timeout=10)
 
+
+def check_confirmed_pdfs(fixtures, call, owner, other):
+    expected = json.loads((fixtures / "expected.json").read_text(encoding="utf-8"))
+    assert len(expected) == 30 and sum(name.startswith("digital-") for name in expected) == 15
+    headers = {"X-Ged-Request": "1"}
+    _, body = call("/api/types", 201, body={
+        "name": "Apólice de teste",
+        "fields": [
+            {"key": "numero_apolice", "label": "Número da apólice", "dataType": "text", "required": True},
+            {"key": "placa", "label": "Placa", "dataType": "text", "required": False},
+        ],
+    }, cookie=owner, headers=headers)
+    model = json.loads(body)["id"]
+
+    def search(field, value, cookie, status=200):
+        query = urlencode({"typeId": model, "field": field, "value": value, "page": 1, "pageSize": 100})
+        _, body = call("/api/documents?" + query, status, cookie=cookie)
+        return {item["id"] for item in json.loads(body)["items"]} if status == 200 else set()
+
+    indexed = {}
+    for name, fields in expected.items():
+        boundary = uuid4().hex
+        form = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+                f'Content-Type: application/pdf\r\n\r\n').encode()
+        form += (fixtures / name).read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+        _, body = call("/api/documents/upload", 201, body=form, cookie=owner,
+                       headers={**headers, "Content-Type": f"multipart/form-data; boundary={boundary}"})
+        document = json.loads(body)
+        assert document["ocrStatus"] == "Completed", (name, document["ocrStatus"])
+        identifier = document["id"]
+        path = "/api/documents/" + identifier
+        call(path + "/apply-template", 200, body={"documentTypeId": model}, cookie=owner, headers=headers)
+        assert not search("numero_apolice", fields["numero_apolice"], owner)
+        call(path + "/confirm", 200, body={"values": {key: fields[key] for key in ("numero_apolice", "placa")}},
+             cookie=owner, headers=headers)
+        assert search("numero_apolice", fields["numero_apolice"], owner) == {identifier}
+        indexed[identifier] = fields
+
+    for plate in {fields["placa"] for fields in indexed.values()} - {""}:
+        assert search("placa", plate.lower(), owner) == {key for key, fields in indexed.items() if fields["placa"] == plate}
+    assert not search("placa", "%", owner)
+    assert not search("placa", "IDX7A10", other, status=400)
+    print("30 PDFs: busca após salvar aprovada para zeros iniciais, placas repetidas e ausentes.")
 
 if __name__ == "__main__":
     main()
