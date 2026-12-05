@@ -123,3 +123,32 @@ Azure indicado. Mantenha a chave no ambiente do servidor.
 Para avaliar a recuperação, use consultas com o ID relevante previamente
 definido e conte quantas vezes ele aparece entre os cinco primeiros
 resultados de `GET /api/documents?q=...&page=1&pageSize=5`. O alvo é 90%.
+
+## Índices para campos confirmados
+
+A Biblioteca mantém o filtro por trecho literal. Apólice e placa usam
+índices de expressão sobre o JSONB de documentos confirmados. Outros
+campos configuráveis continuam disponíveis pela mesma API. Zeros iniciais
+são preservados. A mudança mantém o EF Core e o Npgsql atuais.
+
+Em um PostgreSQL descartável, rode a comparação com 100 mil documentos.
+
+```sh
+GED_TEST_DATABASE='Host=localhost;Database=ged_perf;Username=ged;Password=...' \
+  dotnet run --project Benchmark.csproj -- --benchmark-confirmed-fields
+```
+
+O teste compara o mesmo conjunto de consultas com e sem os dois índices,
+com aquecimento, e reverte a remoção dos índices. A meta é reduzir o p95
+em 30% ou mais mantendo os mesmos resultados. Consultas muito curtas
+podem não se beneficiar do índice.
+
+Para testar da entrada até a busca depois de salvar, gere os 30 PDFs
+(15 digitais e 15 escaneados) com `python generate.py --index-validation`.
+Execute a partir da raiz com Tesseract (por/eng), Poppler e PostgreSQL.
+
+```sh
+dotnet build backend/Ged.Api/Ged.Api.csproj
+GED_AUTH_TEST_DATABASE='Host=localhost;Database=ged_test;Username=ged;Password=...' \
+  python tools/check-production-auth.py backend/Ged.Api/bin/Debug/net10.0/Ged.Api.dll examples/ocr-benchmark/fixtures-index
+```

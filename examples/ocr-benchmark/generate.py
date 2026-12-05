@@ -15,23 +15,32 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--pilot", action="store_true", help="Add controls with absent fields.")
 parser.add_argument("--cmap-font", type=Path, help="TrueType font to add six digital CMap cases to the pilot.")
 parser.add_argument("--extended", action="store_true", help="Add ten digital and scanned release cases.")
+parser.add_argument("--index-validation", action="store_true", help="Generate 15 digital and 15 scanned PDFs for indexed search validation.")
 args = parser.parse_args()
+if args.index_validation and (args.pilot or args.extended or args.cmap_font):
+    parser.error("--index-validation uses a separate corpus")
 if args.extended and not args.cmap_font:
     parser.error("--extended requires --pilot and --cmap-font")
 if args.cmap_font and not args.pilot:
     parser.error("--cmap-font requires --pilot")
 if args.cmap_font:
     pdfmetrics.registerFont(TTFont("PilotCMap", str(args.cmap_font)))
-output = Path(__file__).with_name("fixtures-pilot" if args.pilot else "fixtures")
+output = Path(__file__).with_name("fixtures-index" if args.index_validation else "fixtures-pilot" if args.pilot else "fixtures")
 output.mkdir(exist_ok=True)
 manifest = {}
-for i in range(30 if args.extended else 20 if args.cmap_font else 14 if args.pilot else 12):
+for i in range(30 if args.extended or args.index_validation else 20 if args.cmap_font else 14 if args.pilot else 12):
     name = f"apolice-{i + 1:02}"
     fields = {"numero_apolice": f"202600{i + 10}", "placa": f"TST1A{i + 10}",
               "inicio_vigencia": f"{i + 1:02}/11/2026"}
     cmap_case = 14 <= i < 20
     digital = i < 6 or 20 <= i < 25
-    if i >= 20:
+    if args.index_validation:
+        digital = i < 15
+        cmap_case = False
+        name = f"{'digital' if digital else 'scan'}-index-{i+1:02}"
+        fields["numero_apolice"] = f"0007819{i:03}"
+        fields["placa"] = "" if i % 7 == 0 else f"IDX7A{(i % 5) + 10}"
+    elif i >= 20:
         name = f"{'digital' if digital else 'scan'}-extended-{i - 19:02}"
         if i in (22, 27):
             fields["placa"] = ""

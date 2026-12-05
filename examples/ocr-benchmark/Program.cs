@@ -3,6 +3,9 @@ using System.Text.Json;
 using Ged.Api.Domain;
 using Ged.Api.Services;
 
+if (args is ["--benchmark-confirmed-fields"])
+    return await ConfirmedFieldBenchmark.RunAsync();
+
 if (args.FirstOrDefault() == "--check-layer")
     return await LayerChecks.RunAsync();
 
