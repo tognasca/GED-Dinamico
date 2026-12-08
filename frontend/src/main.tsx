@@ -2,9 +2,10 @@ import { lazy, Suspense } from 'react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Archive, Boxes, CheckCircle2, ChevronRight, CloudUpload, FileSearch, FileText, FolderOpen, Layers, LoaderCircle, Plus, ScanLine, Settings2, Sparkles, XCircle } from 'lucide-react';
-import { api, API_URL, documentHeaders, setDemoSession, type Batch, type DocumentType, type Field, type FieldResult, type GedDocument, type Suggestion } from './api';
+import { api, setDemoSession, type Batch, type DocumentType, type Field, type FieldResult, type GedDocument, type Suggestion } from './api';
 import './style.css';
 import LayoutRuleEditor from './LayoutRuleEditor';
+import { useDocumentFile } from './DocumentPreview';
 
 const PdfEvidence = lazy(() => import('./PdfEvidence'));
 const PdfPicker = lazy(() => import('./PdfPicker'));
@@ -92,7 +93,8 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
   const [reviewTab, setReviewTab] = useState<'fields' | 'file'>('fields');
   const [evidencePage, setEvidencePage] = useState<number>();
   const reviewFile = useRef<HTMLDivElement>(null);
-  const [fileUrl, setFileUrl] = useState('');
+  const original = useDocumentFile(selected ?? undefined);
+  const fileUrl = original?.url ?? '';
   const [filterType, setFilterType] = useState('');
   const [filterField, setFilterField] = useState('');
   const [filterValue, setFilterValue] = useState('');
@@ -102,28 +104,12 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
   const [results, setResults] = useState<GedDocument[] | null>(null);
   const signature = JSON.stringify([testId, prepareFields(fields)]);
   useEffect(() => {
-    setFileUrl('');
     setEvidencePage(undefined);
     setReviewTab('fields');
     setPickField(undefined);
     setOnlyPending(false);
     setTeachingMode(false);
-    if (!selected || (selected.contentType !== 'application/pdf' && !selected.contentType.startsWith('image/'))) return;
-    const controller = new AbortController();
-    let url: string | undefined;
-    void fetch(`${API_URL}/api/documents/${selected.id}/file`, {
-      headers: documentHeaders(), signal: controller.signal,
-    }).then(response => {
-      if (!response.ok) throw new Error('Não foi possível abrir o arquivo.');
-      return response.blob();
-    }).then(blob => {
-      if (!controller.signal.aborted) {
-        url = URL.createObjectURL(blob);
-        setFileUrl(url);
-      }
-    }).catch(error => { if (!controller.signal.aborted) setError(String(error)); });
-    return () => { controller.abort(); if (url) URL.revokeObjectURL(url); };
-  }, [selected?.id, selected?.contentType]);
+  }, [selected?.id]);
   function openEvidence(page: number) {
     setPickField(undefined);
     setEvidencePage(page);
@@ -164,9 +150,9 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
   const appliedTerm = appliedFilters.get('q') ?? '';
   const suggestions = Array.isArray(selected?.suggestions) ? selected.suggestions as Suggestion[] : [];
 
-  async function perform(task: () => Promise<void>) {
+  async function perform(task: () => Promise<void>, refresh = true) {
     setBusy(true); setError(''); setNotice('');
-    try { await task(); await reload(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+    try { await task(); if (refresh) await reload(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   }
   async function upload() {
     if (!file) return;
@@ -174,8 +160,8 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
       const form = new FormData(); form.append('file', file);
       const suffix = batchId ? `?batchId=${batchId}` : '';
       const doc = await api<GedDocument>(`/documents/upload${suffix}`, { method: 'POST', body: form });
-      setSelected(doc); setChosenTemplate(doc.documentTypeId ?? ''); setCorrections({}); setTestId(doc.id); setPreview(undefined); setModelStep(1); setFile(null); setView(doc.documentTypeId ? 'review' : 'capture');
-      setFields(prepareFields((Array.isArray(doc.suggestions) ? doc.suggestions as Suggestion[] : []).map(s => ({ key: s.key, label: s.label, dataType: s.dataType, required: false, anchor: s.label }))));
+      openDoc(doc);
+      setFile(null);
       setNotice(doc.ocrStatus === 'Completed' ? doc.documentTypeId ? 'Confira os campos preenchidos.' : 'Escolha o tipo do documento para continuar.' : 'Documento salvo, mas o OCR precisa de atenção.');
     });
   }
@@ -203,7 +189,7 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
       setResults(result.items);
       setLibraryPage(page);
       setHasMore(result.hasMore);
-    });
+    }, false);
   }
   async function createType() {
     await perform(async () => {
@@ -213,6 +199,10 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
   }
   async function applyTemplate(id: string) {
     if (!selected || !id) return;
+    if (id === selected.documentTypeId && current) {
+      setView('review');
+      return;
+    }
     await perform(async () => {
       const doc = await api<GedDocument>(`/documents/${selected.id}/apply-template`, { method: 'POST', body: JSON.stringify({ documentTypeId: id }) });
       setSelected(doc); setCorrections({}); setView('review'); setNotice('Extração realizada. Confirme os campos para indexar.');
@@ -222,12 +212,11 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
     if (!selected) return;
     await perform(async () => {
       const doc = await api<GedDocument>(`/documents/${selected.id}/confirm`, { method: 'POST', body: JSON.stringify({ values: corrections }) });
-      setResults(null);
-      const next = advance ? await api<GedDocument[]>('/documents').then(items =>
-        items.find(item => item.id !== doc.id && item.ocrStatus === 'Completed' &&
-          (item.status === 'NeedsReview' || item.status === 'AwaitingTemplate'))).catch(() => undefined) : undefined;
+      clearLibrary();
+      setDocuments(items => items.map(item => item.id === doc.id ? doc : item));
+      const next = advance ? nextReviewDocument : undefined;
       if (next) openDoc(next);
-      else { setSelected(doc); setView('documents'); }
+      else { setSelected(doc); setCorrections({}); setView('documents'); }
       setNotice('Documento salvo na biblioteca.');
     });
   }
@@ -238,9 +227,20 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
       else setError('Ainda não foi possível ler o arquivo. Se estiver ilegível, importe uma cópia mais nítida.');
     });
   }
+  function clearLibrary() {
+    setSearch(''); setFilterType(''); setFilterField(''); setFilterValue('');
+    setResults(null); setLibraryQuery(''); setLibraryPage(1); setHasMore(false);
+  }
+
   function openDoc(doc: GedDocument) {
-    setSelected(doc); setTestId(doc.id); setPreview(undefined); setModelStep(1); setView(doc.documentTypeId ? 'review' : 'capture'); setCorrections({}); setChosenTemplate(doc.documentTypeId || '');
-    setFields(Array.isArray(doc.suggestions) ? (doc.suggestions as Suggestion[]).map(s => ({ key: s.key, label: s.label, dataType: s.dataType, required: false, anchor: s.label })) : []);
+    setSelected(doc);
+    setView(doc.documentTypeId && types.some(type => type.id === doc.documentTypeId) &&
+      doc.ocrStatus === 'Completed' ? 'review' : 'capture');
+    if (selected?.id === doc.id && selected.ocrStatus === doc.ocrStatus) return;
+    setTestId(doc.id); setPreview(undefined); setModelStep(1); setCorrections({});
+    setModelName(''); setKeywords(''); setChosenTemplate(doc.documentTypeId ?? '');
+    setFields(prepareFields((Array.isArray(doc.suggestions) ? doc.suggestions as Suggestion[] : [])
+      .map(s => ({ key: s.key, label: s.label, dataType: s.dataType, required: false, anchor: s.label }))));
   }
   const menu: { id: View; label: string }[] = [
     { id: 'capture', label: 'Caixa de entrada' },
@@ -252,28 +252,48 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
   ];
   const pendingDocuments = documents.filter(doc => doc.status === 'NeedsReview' || doc.status === 'AwaitingTemplate' || doc.ocrStatus === 'Pending' || doc.ocrStatus === 'Failed');
 
+  const nextReviewDocument = pendingDocuments.find(doc => doc.id !== selected?.id && doc.ocrStatus === 'Completed');
+  const pendingReviewFields = current?.fields.filter(field => {
+    const value = corrections[field.key] ?? selected?.values?.[field.key]?.value ?? '';
+    const source = corrections[field.key] === undefined ? selected?.values?.[field.key]?.source : undefined;
+    const issue = reviewIssue(field, value, source);
+    return issue && issue !== "Campo vazio";
+  }) ?? [];
+
+  function pendingList(emptyMessage: string) {
+    if (!pendingDocuments.length) return <p>{emptyMessage}</p>;
+    return <div className="items">{pendingDocuments.map(doc =>
+      <button className="item" key={doc.id} disabled={busy || doc.ocrStatus === 'Pending'}
+        onClick={() => doc.ocrStatus === 'Failed' ? void retryDocument(doc.id) : openDoc(doc)}>
+        <FileText size={20}/><span>{doc.fileName}</span>
+        <small>{doc.ocrStatus === 'Failed' ? 'Tentar novamente' : doc.ocrStatus === 'Pending' ? 'Aguardando leitura' :
+          doc.documentTypeId ? 'Conferir campos' : 'Escolher modelo'}</small>
+        <ChevronRight size={16}/>
+      </button>)}</div>;
+  }
+
   return <div className={view === 'review' ? 'app ged-shell review-page' : 'app ged-shell'}>
     <header className="review-nav">
       <strong>GED <span>Dinâmico</span></strong>
       <nav aria-label="Navegação do GED">
         {menu.map(item => <button key={item.id} aria-current={view === item.id ? 'page' : undefined}
-          onClick={() => { if (item.id === 'capture' || (item.id === 'review' && view !== 'review')) { setSelected(null); setCorrections({}); } setView(item.id); }}>{item.label}</button>)}
+          disabled={busy} onClick={() => {
+            if (item.id === 'capture' || (item.id === 'review' && view !== 'review')) setSelected(null);
+            setError(''); setNotice(''); setView(item.id);
+          }}>{item.label}</button>)}
       </nav>
       {username && <button type="button" onClick={() => void onLogout().catch(() => setError('Não foi possível encerrar a sessão.'))}>Sair</button>}
     </header>
     <main className="main">
-      {error && <div className="alert error"><XCircle size={16}/>{error}<button onClick={() => setError('')}>×</button></div>}
-      {notice && <div className="alert success"><CheckCircle2 size={16}/>{notice}<button onClick={() => setNotice('')}>×</button></div>}
+      {error && <div className="alert error" role="alert"><XCircle size={16}/>{error}<button onClick={() => setError('')}>×</button></div>}
+      {notice && <div className="alert success" role="status"><CheckCircle2 size={16}/>{notice}<button onClick={() => setNotice('')}>×</button></div>}
       {view === 'review' && !current && <section className="panel review-queue">
         <h1>Documentos para conferir</h1>
-        {pendingDocuments.length ? <div className="items">{pendingDocuments.map(doc =>
-          <button className="item" key={doc.id} disabled={busy || doc.ocrStatus === 'Pending'} onClick={() => doc.ocrStatus === 'Failed' ? void retryDocument(doc.id) : openDoc(doc)}>
-            <FileText size={20}/><span>{doc.fileName}</span>
-            <small>{doc.ocrStatus === 'Failed' ? 'Tentar novamente' : doc.ocrStatus === 'Pending' ? 'Aguardando leitura' : doc.documentTypeId ? 'Conferir campos' : 'Escolher tipo'}</small><ChevronRight size={16}/>
-          </button>)}</div> : <p>Nenhum documento aguardando conferência.</p>}
+        {pendingList('Nenhum documento aguardando conferência.')}
       </section>}
       {view === 'review' && selected && current && <section className="review">
               <header><h1>Conferir documento</h1><p>{selected.fileName}</p></header>
+              {original?.error && <p role="alert">{original.error}</p>}
               {fileUrl && <div className="review-tabs" role="group" aria-label="Visualização da conferência">
                 <button type="button" aria-pressed={reviewTab === 'fields'} onClick={()=>setReviewTab('fields')}>Campos</button>
                 <button type="button" aria-pressed={reviewTab === 'file'} onClick={()=>setReviewTab('file')}>Arquivo</button>
@@ -309,16 +329,17 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
                   </button>
                   {teachingMode && <p>Escolha um campo para testar e publicar uma regra para os próximos documentos deste modelo.</p>}
                   <label className="checkbox"><input type="checkbox" checked={onlyPending} onChange={e=>setOnlyPending(e.target.checked)}/> Mostrar só pendências</label>
+                  {onlyPending && pendingReviewFields.length === 0 && <p role="status">Nenhum campo pendente.</p>}
                   {current.fields.map(field => {
                     const value = corrections[field.key] ?? selected.values?.[field.key]?.value ?? '';
                     const issue = reviewIssue(field, value, corrections[field.key] === undefined ? selected.values?.[field.key]?.source : undefined);
-                    if (onlyPending && !issue) return null;
+                    if (onlyPending && !pendingReviewFields.includes(field)) return null;
                     const provenance = corrections[field.key] === undefined ? selected.values?.[field.key]?.evidence : null;
                     const evidence = corrections[field.key] === undefined ? sourceExcerpt(provenance?.text ?? selected.ocrText, value) : null;
                     return <div className="control" key={field.key}><label className="control pdf-field-label">
                       <span>{field.label}{field.required ? ' *' : ''}</span>
                       <input value={value} aria-invalid={Boolean(issue && (field.required || value.trim()))} onChange={e=>setCorrections(previous=>({...previous,[field.key]:e.target.value}))}/>
-                      {issue && <small className="field-warning">{issue}</small>}
+                      {issue && (field.required || value.trim() || issue !== 'Campo vazio') && <small className="field-warning">{issue}</small>}
                       </label>
                       {fileUrl && selected.contentType === 'application/pdf' && provenance && Number.isInteger(provenance.page) && provenance.page > 0 &&
                         <button type="button" className="secondary evidence-link" onClick={() => openEvidence(provenance.page)}>
@@ -338,7 +359,7 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
                   })}
                 </div>
               </div>
-              <footer className="review-actions"><button className="secondary" onClick={()=>setView('capture')}>Alterar modelo</button><button className="primary" disabled={busy} onClick={()=>void confirmDocument()}><CheckCircle2 size={17}/> Salvar na biblioteca</button>{pendingDocuments.some(doc => doc.id !== selected.id && doc.ocrStatus === 'Completed') && <button className="primary" disabled={busy} onClick={()=>void confirmDocument(true)}>Salvar e abrir o próximo</button>}</footer>
+              <footer className="review-actions"><button className="secondary" disabled={busy} onClick={()=>setView('capture')}>Alterar modelo</button><button className="primary" disabled={busy} onClick={()=>void confirmDocument()}><CheckCircle2 size={17}/> Salvar na biblioteca</button>{nextReviewDocument && <button className="primary" disabled={busy} onClick={()=>void confirmDocument(true)}>Salvar e abrir o próximo</button>}</footer>
             </section>}
       {view === 'capture' && <div className="entry">
         <header className="entry-heading"><h1>{selected ? 'Preparar documento' : 'Caixa de entrada'}</h1>
@@ -347,8 +368,8 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
         <div className="entry-flow">
         {!selected && <section className="panel entry-upload">
           <label className="dropzone"><CloudUpload size={30}/><strong>{file ? file.name : 'Escolha um documento'}</strong><span>PDF, PNG, JPG, TIFF, WEBP ou TXT (teste) · Até 25 MB</span><input type="file" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.webp,.txt" onChange={e=>setFile(e.target.files?.[0] ?? null)}/></label>
-          <label className="field-label">Lote (opcional)</label><select value={batchId} onChange={e=>setBatchId(e.target.value)}><option value="">Sem lote</option>{batches.filter(x=>x.status==='Open').map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select>
-          <button className="primary full" disabled={!file || busy} onClick={() => void upload()}>{busy ? <LoaderCircle size={17} className="spin"/> : <ScanLine size={17}/>} Processar documento</button>
+          <label className="field-label" htmlFor="upload-batch">Lote (opcional)</label><select id="upload-batch" value={batchId} onChange={e=>setBatchId(e.target.value)}><option value="">Sem lote</option>{batches.filter(x=>x.status==='Open').map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select>
+          <button className="primary full" disabled={!file || busy} onClick={() => void upload()}>{busy ? <LoaderCircle size={17} className="spin"/> : <ScanLine size={17}/>} {busy ? 'Lendo documento…' : 'Processar documento'}</button>
         </section>}
         {selected?.ocrStatus === 'Failed' && <section className="panel">
           <h2>Não conseguimos ler este arquivo</h2>
@@ -357,8 +378,7 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
         </section>}
         {selected && selected.ocrStatus !== 'Failed' && <section className="panel"><div className="panel-title"><div><h2>Modelo do documento</h2></div><Settings2 size={21}/></div>
             {selected.documentTypeId && <span className="model-tag"><CheckCircle2 size={15}/> Modelo aplicado: {types.find(t=>t.id===selected.documentTypeId)?.name ?? 'Existente'}</span>}
-            <label className="field-label">Tipo de documento</label><div className="inline"><select value={chosenTemplate} onChange={e=>setChosenTemplate(e.target.value)}><option value="">Selecione o tipo</option>{types.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select><button className="secondary" disabled={!chosenTemplate || busy || selected.ocrStatus!=='Completed'} onClick={()=>void applyTemplate(chosenTemplate)}>Continuar para conferência</button></div>
-            {current && <button className="secondary full" onClick={()=>setView('review')}>Conferir documento</button>}
+            <label className="field-label" htmlFor="document-model">Modelo do documento</label><div className="inline"><select id="document-model" value={chosenTemplate} onChange={e=>setChosenTemplate(e.target.value)}><option value="">Selecione o tipo</option>{types.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select><button className="secondary" disabled={!chosenTemplate || busy || selected.ocrStatus!=='Completed'} onClick={()=>void applyTemplate(chosenTemplate)}>Continuar para conferência</button></div>
             <details className="entry-options"><summary>Criar tipo a partir deste exemplo</summary>
             <p className="wizard-step">Passo {modelStep} de 3</p>
             {modelStep === 1 && <>
@@ -385,7 +405,11 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
             </>}
             </details>
             <details className="entry-options"><summary>Ver arquivo e texto reconhecido</summary>
-            <div className="preview"><FileText size={27}/><div><strong>{selected.fileName}</strong><span>{selected.ocrStatus} · {(selected.fileSize/1024).toFixed(1)} KB</span></div><a href={`${API_URL}/api/documents/${selected.id}/file`} onClick={e=>{e.preventDefault();void fetch(`${API_URL}/api/documents/${selected.id}/file`, {headers:documentHeaders()}).then(r=>{if(!r.ok)throw new Error('Falha ao abrir arquivo');return r.blob()}).then(b=>{const url=URL.createObjectURL(b);window.open(url,'_blank','noopener,noreferrer');setTimeout(()=>URL.revokeObjectURL(url),60000)}).catch(err=>setError(String(err)))}}>Abrir</a></div>
+            <div className="preview"><FileText size={27}/>
+              <div><strong>{selected.fileName}</strong><span>{(selected.fileSize / 1024).toFixed(1)} KB</span></div>
+              {fileUrl ? <a href={fileUrl} target="_blank" rel="noreferrer">Abrir original</a>
+                : <span>{original?.error ?? 'Carregando original…'}</span>}
+            </div>
             <label className="field-label">Texto reconhecido</label><pre className="ocr-text">{selected.ocrText || 'Nenhum texto reconhecido.'}</pre>
             </details>
             <button className="secondary" onClick={()=>{setSelected(null);setCorrections({});setNotice('');setError('');}}>Importar outro arquivo</button>
@@ -393,13 +417,7 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
         </div>
         {!selected && <section className="panel entry-pending">
           <h2>Documentos pendentes</h2>
-          {pendingDocuments.length ? <div className="items">{pendingDocuments.map(doc =>
-            <button className="item" key={doc.id} disabled={busy || doc.ocrStatus === 'Pending'}
-              onClick={() => doc.ocrStatus === 'Failed' ? void retryDocument(doc.id) : openDoc(doc)}>
-              <FileText size={20}/><span>{doc.fileName}</span>
-              <small>{doc.ocrStatus === 'Failed' ? 'Tentar novamente' : doc.ocrStatus === 'Pending' ? 'Aguardando leitura' :
-                doc.documentTypeId ? 'Conferir campos' : 'Escolher tipo'}</small>
-            </button>)}</div> : <p>Nenhum documento pendente.</p>}
+          {pendingList('Nenhum documento pendente.')}
         </section>}
       </div>}
       {view === 'documents' && <section className="panel library">
@@ -409,26 +427,23 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
             <input type="search" placeholder="Nome do arquivo ou texto do documento" value={search} maxLength={250} onChange={e=>setSearch(e.target.value)}/></label>
           <div className="library-filters">
             <label className="control"><span>Tipo de documento</span>
-              <select value={filterType} onChange={e=>{setFilterType(e.target.value);setFilterField('');setFilterValue('')}}>
+              <select aria-label="Tipo de documento" value={filterType} onChange={e=>{setFilterType(e.target.value);setFilterField('');setFilterValue('')}}>
                 <option value="">Todos os tipos</option>{types.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}
               </select></label>
             {filterType && <label className="control"><span>Campo indexado</span>
-              <select value={filterField} onChange={e=>{setFilterField(e.target.value);setFilterValue('')}}>
+              <select aria-label="Campo indexado" value={filterField} onChange={e=>{setFilterField(e.target.value);setFilterValue('')}}>
                 <option value="">Qualquer campo</option>{types.find(t=>t.id===filterType)?.fields.map(f=><option key={f.key} value={f.key}>{f.label}</option>)}
               </select></label>}
             {filterField && <label className="control"><span>Valor do campo</span>
               <input value={filterValue} onChange={e=>setFilterValue(e.target.value)}/></label>}
-            <button className="primary" disabled={busy} type="submit">Buscar</button>
+            <button className="primary" disabled={busy || Boolean(filterField && !filterValue.trim())} type="submit">Buscar</button>
           </div>
         </form>
         {(appliedTerm || appliedType) && <div className="library-active" aria-label="Filtros aplicados">
           {appliedTerm && <span className="chip">Busca por “{appliedTerm}”</span>}
           {appliedType && <span className="chip">{appliedType.name}</span>}
           {appliedField && <span className="chip">{appliedField.label} contém “{appliedFilters.get('value')}”</span>}
-          <button type="button" className="text-button" disabled={busy} onClick={() => {
-            setSearch(''); setFilterType(''); setFilterField(''); setFilterValue('');
-            setResults(null); setLibraryQuery(''); setLibraryPage(1); setHasMore(false);
-          }}>Limpar filtros</button>
+          <button type="button" className="text-button" disabled={busy} onClick={clearLibrary}>Limpar filtros</button>
         </div>}
         <div className="items">
           {(results ?? documents).length === 0 && <p role="status">{results ? 'Nenhum documento encontrado.' : 'Nenhum documento na biblioteca.'}</p>}
@@ -455,7 +470,7 @@ function App({ username, onLogout }: { username?: string; onLogout: () => Promis
           <button className="secondary" disabled={busy || !hasMore} onClick={()=>void searchLibrary(libraryPage + 1, true)}>Próxima</button>
         </div>}
       </section>}
-      {view === 'models' && <section className="panel"><div className="panel-title"><div><h2>Catálogo de modelos</h2><p>Estruturas criadas sem código</p></div><Layers size={22}/></div><div className="items">{types.length===0&&<p className="muted">Nenhum modelo criado. Vá à Central de digitalização para ensinar o primeiro.</p>}{types.map(t=><div className="item" key={t.id}><Layers size={20}/><span><strong>{t.name}</strong><small>{t.fields.map(f=>f.label).join(' · ')}</small></span><span className="chip">v{t.version}</span></div>)}</div></section>}
+      {view === 'models' && <section className="panel"><div className="panel-title"><div><h2>Catálogo de modelos</h2><p>Estruturas criadas sem código</p></div><Layers size={22}/></div><div className="items">{types.length===0&&<p className="muted">Nenhum modelo criado. Importe um exemplo na Caixa de entrada para criar o primeiro.</p>}{types.map(t=><div className="item" key={t.id}><Layers size={20}/><span><strong>{t.name}</strong><small>{t.fields.map(f=>f.label).join(' · ')}</small></span><span className="chip">v{t.version}</span></div>)}</div></section>}
       {view === 'batches' && <section className="panel"><div className="panel-title"><div><h2>Lotes de digitalização</h2><p>Organize o processamento em grupos</p></div><FolderOpen size={21}/></div><div className="inline"><input placeholder="Nome do novo lote" value={batchName} onChange={e=>setBatchName(e.target.value)}/><button className="primary" disabled={!batchName.trim()||busy} onClick={()=>void perform(async()=>{await api('/batches',{method:'POST',body:JSON.stringify({name:batchName})});setBatchName('')})}><Plus size={16}/> Criar lote</button></div><div className="items">{batches.map(b=><div className="item" key={b.id}><FolderOpen size={20}/><span><strong>{b.name}</strong><small>{documents.filter(d=>d.batchId===b.id).length} documento(s)</small></span><span className="chip">{b.status}</span>{b.status==='Open'&&<button className="secondary" disabled={busy} onClick={()=>void perform(async()=>{await api(`/batches/${b.id}/close`,{method:'POST'});setNotice('Lote finalizado')})}>Finalizar</button>}</div>)}</div></section>}
       {view === 'physical' && <div className="workspace"><section className="panel"><div className="panel-title"><div><h2>Localizações dinâmicas</h2><p>Depósito → Fileira → Estante → Prateleira</p></div><Archive size={21}/></div><label className="control"><span>Nome</span><input value={locationName} onChange={e=>setLocationName(e.target.value)} placeholder="Ex.: Corredor 03"/></label><label className="control"><span>Tipo</span><input value={locationKind} onChange={e=>setLocationKind(e.target.value)}/></label><label className="control"><span>Dentro de</span><select value={locationParent} onChange={e=>setLocationParent(e.target.value)}><option value="">Raiz</option>{locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><button className="primary full" disabled={!locationName.trim()||busy} onClick={()=>void perform(async()=>{await api('/locations',{method:'POST',body:JSON.stringify({name:locationName,kind:locationKind,parentId:locationParent||null})});setLocationName('')})}>Adicionar localização</button><div className="items">{locations.map(l=><div className="item" key={l.id}><Archive size={17}/><span><strong>{l.name}</strong><small>{l.kind} · {locations.find(p=>p.id===l.parentId)?.name||'Raiz'}</small></span></div>)}</div></section><section className="panel"><div className="panel-title"><div><h2>Caixas e rastreabilidade</h2><p>Vincule caixas a locais e documentos</p></div><Boxes size={21}/></div><label className="control"><span>Código da caixa</span><input value={boxCode} onChange={e=>setBoxCode(e.target.value)} placeholder="CX-00125"/></label><label className="control"><span>Localização</span><select value={boxLocation} onChange={e=>setBoxLocation(e.target.value)}><option value="">Selecione...</option>{locations.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select></label><button className="primary full" disabled={!boxCode||!boxLocation||busy} onClick={()=>void perform(async()=>{await api('/boxes',{method:'POST',body:JSON.stringify({code:boxCode,locationId:boxLocation})});setBoxCode('')})}>Cadastrar caixa</button><div className="items">{boxes.map(b=><button className="item" key={b.id} onClick={()=>void perform(async()=>{const result=await api<{route:{name:string}[];code:string}>(`/boxes/${b.id}/route`);setRoute(result.route.map(r=>r.name).join(' → ')+' → '+result.code)})}><Boxes size={17}/><span><strong>{b.code}</strong><small>Ver rota física</small></span><ChevronRight size={15}/></button>)}</div>{route&&<div className="route">{route}</div>}{selected&&<><div className="divider"/><label className="control"><span>Vincular caixa a {selected.fileName}</span><select value={assignBoxId} onChange={e=>setAssignBoxId(e.target.value)}><option value="">Selecione...</option>{boxes.map(b=><option key={b.id} value={b.id}>{b.code}</option>)}</select></label><button className="secondary full" disabled={!assignBoxId||busy} onClick={()=>void perform(async()=>{const d=await api<GedDocument>(`/documents/${selected.id}/box`,{method:'POST',body:JSON.stringify({boxId:assignBoxId})});setSelected(d);setNotice('Caixa vinculada')})}>Associar documento</button></>}</section></div>}
 

@@ -218,6 +218,14 @@ test('daily review hides teaching controls and preserves corrections when teachi
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(input, 'TST2A20');
     input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   });
+  await click('Alterar modelo');
+  assert.ok(document.querySelector('a[href="blob:test"]'));
+  await click('Continuar para conferência');
+  assert.equal(document.querySelector('.pdf-field-label input').value, 'TST2A20');
+  const pendingOnly = document.querySelector('.review-form input[type=checkbox]');
+  await act(async () => pendingOnly.click());
+  assert.match(document.querySelector('.review-form [role=status]').textContent, /Nenhum campo pendente/);
+  await act(async () => pendingOnly.click());
   await click('Ensinar este modelo'); await click('Ensinar leitura de Placa'); await click('Fechar'); await click('Encerrar ensino do modelo');
   assert.equal(document.querySelector('.pdf-field-label input').value, 'TST2A20');
   assert.equal(button('Ensinar leitura de Placa'), undefined); assert.equal(writes.length, 0);
@@ -232,7 +240,11 @@ test('daily review hides teaching controls and preserves corrections when teachi
   assert.match(document.querySelector('.library-active').textContent, /cobertura/);
   assert.equal(document.querySelector('.library-result mark').textContent, 'cobertura');
   assert.match(document.querySelector('.library-result').textContent, /Para conferir/);
-  await click('Limpar filtros');
+  await act(async () => document.querySelector('.library-result').click());
+  await click(' Salvar na biblioteca');
   assert.equal(document.querySelector('.library-active'), null);
+  assert.equal(document.querySelector('input[type=search]').value, '');
+  assert.ok(document.querySelector('.library-result'));
+
   dom.window.close();
 });
